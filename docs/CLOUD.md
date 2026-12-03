@@ -5,9 +5,10 @@ Use a dedicated Backyard Camera project; do not apply this schema to London Drif
 ## 1. Supabase
 
 1. Create `Backyard Camera` in your chosen organization. Choose London (`eu-west-2`) if offered. Review the displayed plan/cost. Keep the standard Postgres engine and Data API enabled. Save the database password privately; the app and device do not need it.
-2. Apply both migrations in order, using the project's SQL Editor or Supabase CLI migration tooling, not both:
+2. Apply all three migrations in order, using the project's SQL Editor or Supabase CLI migration tooling, not both:
    1. `supabase/migrations/20261008152618_backyard_camera.sql` (tables, Storage bucket, and RLS)
    2. `supabase/migrations/20261008155414_motion_events.sql` (columns and grants required by both the uploader and archive, even for scheduled-only captures)
+   3. `supabase/migrations/20261203140000_capture_tags.sql` (colour and subject tag columns; the archive query and the uploader both fail without them, so apply it before deploying the site or updating the device)
 
    For an existing project, verify which migrations were applied and run only the missing ones.
 3. Check `camera_devices`, `captures`, the `backyard-images` bucket and their RLS policies. The bucket is PUBLIC because this product is a public archive; only registered devices may write.
