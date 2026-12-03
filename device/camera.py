@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import random
 import shutil
-import signal
 import sqlite3
 import subprocess
 import threading
@@ -19,8 +18,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-
-from daylight import Daylight
 
 LOG = logging.getLogger("backyard")
 MAX_IMAGE = 8 * 1024 * 1024
@@ -70,6 +67,14 @@ class Queue:
             self._error(operation, code, utc_now().isoformat())
             if operation == "upload":
                 self._health("upload_attempt", "retrying")
+
+    def health(self, key):
+        row = self.db.execute("select value from health where key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_health(self, key, value):
+        with self.db:
+            self._health(key, value)
 
     def add(self, data, captured_at, mock=False, trigger="scheduled", event_id=None, motion_score=None):
         if not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9") or len(data) > MAX_IMAGE:
@@ -320,20 +325,6 @@ def worker(config, stop):
         queue.db.close()
 
 
-def run_scheduled(queue, config, mock, stop, interval, daylight):
-    deadline = time.monotonic()
-    while not stop.is_set():
-        if mock or daylight.allows(utc_now()):
-            try:
-                capture(queue, config, mock)
-            except Exception as error:
-                capture_failed(queue, error)
-        deadline += interval
-        if deadline < time.monotonic():
-            deadline = time.monotonic() + interval
-        stop.wait(max(0, deadline - time.monotonic()))
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
@@ -345,6 +336,8 @@ def main():
     args = parser.parse_args()
     if args.offline and args.upload_only:
         parser.error("--offline cannot be combined with --upload-only")
+    if not (args.once or args.upload_only or args.status):
+        parser.error("choose --once, --upload-only or --status; continuous capture is device/watch.py")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     os.umask(0o077)
     config = json.loads(Path(args.config).read_text())
@@ -358,9 +351,6 @@ def main():
         return
     root = Path(config["queue_dir"])
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    interval = float(config.get("interval_seconds", 300))
-    if interval < 1:
-        raise ValueError("interval_seconds must be at least 1")
     with (root / "camera.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         queue = Queue(root)
@@ -377,20 +367,6 @@ def main():
                 if not args.offline:
                     upload_pending(queue, config)
                 return
-            daylight = None if args.mock else Daylight(config)
-            stop = threading.Event()
-            for sig in (signal.SIGTERM, signal.SIGINT):
-                signal.signal(sig, lambda *_: stop.set())
-            uploader = None
-            if not args.offline:
-                uploader = threading.Thread(target=worker, args=(config, stop), daemon=True)
-                uploader.start()
-            try:
-                run_scheduled(queue, config, args.mock, stop, interval, daylight)
-            finally:
-                stop.set()
-                if uploader:
-                    uploader.join(timeout=35)
         finally:
             queue.db.close()
 

@@ -1,7 +1,12 @@
-"""Approximate London sunrise and sunset in UTC using NOAA solar equations."""
+"""Approximate London sunrise and sunset in UTC using NOAA solar equations, and the daily photo time."""
 import datetime as dt
+import random
 from functools import lru_cache
 from math import acos, cos, isfinite, radians, sin, tan, degrees, tau
+
+from zoneinfo import ZoneInfo
+
+LONDON = ZoneInfo("Europe/London")
 
 
 @lru_cache(maxsize=4)
@@ -33,3 +38,40 @@ class Daylight:
         now = now.astimezone(dt.timezone.utc)
         sunrise, sunset = london_daylight(now.date())
         return sunrise + self.margin <= now < sunset - self.margin
+
+
+def _clock(value):
+    return dt.datetime.strptime(value, "%H:%M").time()
+
+
+class DailyPhoto:
+    """One non-motion photo per London day at a random time inside a local-time window."""
+
+    def __init__(self, config, last_date=None, rng=random):
+        window = config.get("daily_photo", {})
+        self.start, self.end = _clock(window.get("start", "08:00")), _clock(window.get("end", "15:00"))
+        if self.start >= self.end:
+            raise ValueError("daily_photo start must be before end")
+        self.rng = rng
+        self.done = last_date
+        self.day = None
+        self.target = None
+
+    def due(self, now):
+        local = now.astimezone(LONDON)
+        day = local.date().isoformat()
+        if day != self.day:
+            self.day = day
+            end = dt.datetime.combine(local.date(), self.end, tzinfo=LONDON)
+            earliest = max(local, dt.datetime.combine(local.date(), self.start, tzinfo=LONDON))
+            seconds = (end - earliest).total_seconds()
+            # Started after today's window: no photo until tomorrow.
+            self.target = earliest + dt.timedelta(seconds=self.rng.uniform(0, seconds)) if seconds > 0 else None
+        return self.done != day and self.target is not None and local >= self.target
+
+    def taken(self, now):
+        self.done = now.astimezone(LONDON).date().isoformat()
+        return self.done
+
+    def retry(self, now, seconds=60):
+        self.target = now.astimezone(LONDON) + dt.timedelta(seconds=seconds)
