@@ -34,10 +34,14 @@ class Daylight:
             raise ValueError("daylight_margin_minutes must be between -120 and 120")
         self.margin = dt.timedelta(minutes=margin)
 
+    def bounds(self, day):
+        sunrise, sunset = london_daylight(day)
+        return sunrise + self.margin, sunset - self.margin
+
     def allows(self, now):
         now = now.astimezone(dt.timezone.utc)
-        sunrise, sunset = london_daylight(now.date())
-        return sunrise + self.margin <= now < sunset - self.margin
+        start, end = self.bounds(now.date())
+        return start <= now < end
 
 
 def _clock(value):
@@ -45,14 +49,18 @@ def _clock(value):
 
 
 class DailyPhoto:
-    """One non-motion photo per London day at a random time inside a local-time window."""
+    """One non-motion photo per London day at a random time inside a local-time window.
 
-    def __init__(self, config, last_date=None, rng=random):
+    With a Daylight gate, the time is picked from the part of the window the gate allows.
+    """
+
+    def __init__(self, config, last_date=None, rng=random, daylight=None):
         window = config.get("daily_photo", {})
         self.start, self.end = _clock(window.get("start", "08:00")), _clock(window.get("end", "15:00"))
         if self.start >= self.end:
             raise ValueError("daily_photo start must be before end")
         self.rng = rng
+        self.daylight = daylight
         self.done = last_date
         self.day = None
         self.target = None
@@ -64,8 +72,11 @@ class DailyPhoto:
             self.day = day
             end = dt.datetime.combine(local.date(), self.end, tzinfo=LONDON)
             earliest = max(local, dt.datetime.combine(local.date(), self.start, tzinfo=LONDON))
+            if self.daylight is not None:
+                light_start, light_end = self.daylight.bounds(local.date())
+                earliest, end = max(earliest, light_start), min(end, light_end)
             seconds = (end - earliest).total_seconds()
-            # Started after today's window: no photo until tomorrow.
+            # Nothing left of today's window: no photo until tomorrow.
             self.target = earliest + dt.timedelta(seconds=self.rng.uniform(0, seconds)) if seconds > 0 else None
         return self.done != day and self.target is not None and local >= self.target
 

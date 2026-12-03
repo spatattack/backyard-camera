@@ -181,7 +181,7 @@ def main():
     Detector(config.get("motion", {}))
     Planner(config.get("motion", {}))
     daylight = None if args.video else Daylight(config)
-    daily = None if args.video else DailyPhoto(config, last_daily)
+    daily = None if args.video else DailyPhoto(config, last_daily, daylight=daylight)
     source = VideoSource(args.video,fps) if args.video else PiSource(fps)
     upload = not args.offline and (not args.video or args.upload)
     uploader = None

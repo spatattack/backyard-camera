@@ -211,6 +211,27 @@ class DeviceTests(unittest.TestCase):
         self.assertTrue(retry.due(day.replace(hour=12, minute=1)))
         with self.assertRaises(ValueError): DailyPhoto({'daily_photo': {'start': '15:00', 'end': '08:00'}})
 
+    def test_daily_photo_time_stays_inside_daylight(self):
+        utc = dt.timezone.utc
+        rng = Mock()
+        rng.uniform.side_effect = lambda low, high: high
+        late = {'daily_photo': {'start': '08:00', 'end': '20:00'}}
+        day = dt.datetime(2026, 12, 3, 12, tzinfo=utc)
+        gate = Daylight({})
+        sunset = gate.bounds(day.date())[1]
+        daily = DailyPhoto(late, rng=rng, daylight=gate)
+        self.assertFalse(daily.due(day))
+        self.assertLessEqual(daily.target, sunset)
+        self.assertTrue(daily.due(sunset - dt.timedelta(seconds=1)) or daily.due(sunset))
+        ungated = DailyPhoto(late, rng=rng)
+        ungated.due(day)
+        self.assertGreater(ungated.target, sunset)
+        rng.uniform.side_effect = lambda low, high: 0
+        early = DailyPhoto({'daily_photo': {'start': '05:00', 'end': '15:00'}}, rng=rng, daylight=gate)
+        early.due(day.replace(hour=4))
+        self.assertEqual(early.target, gate.bounds(day.date())[0])
+        self.assertFalse(DailyPhoto(late, rng=rng, daylight=gate).due(day.replace(hour=17)))
+
     def test_continuous_capture_is_not_a_camera_py_mode(self):
         with patch.object(sys, 'argv', ['camera.py', '--config', '/dev/stdin']), \
              patch('sys.stderr', new_callable=io.StringIO), self.assertRaises(SystemExit):
