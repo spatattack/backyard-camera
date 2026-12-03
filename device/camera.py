@@ -49,7 +49,8 @@ class Queue:
         self.db.execute("pragma synchronous=FULL")
         self.db.execute("create table if not exists captures (id text primary key, captured_at text not null, sha256 text not null, bytes integer not null, mock integer not null, jpeg blob not null)")
         columns = {r[1] for r in self.db.execute("pragma table_info(captures)")}
-        for name, definition in (("trigger", "text not null default 'scheduled'"), ("event_id", "text"), ("motion_score", "real")):
+        for name, definition in (("trigger", "text not null default 'scheduled'"), ("event_id", "text"), ("motion_score", "real"),
+                                 ("colors", "text"), ("sky_color", "text")):
             if name not in columns:
                 self.db.execute(f'alter table captures add column "{name}" {definition}')
         self.db.execute("create table if not exists health (key text primary key, value text not null)")
@@ -72,12 +73,14 @@ class Queue:
         row = self.db.execute("select value from health where key=?", (key,)).fetchone()
         return row[0] if row else None
 
-    def add(self, data, captured_at, mock=False, trigger="scheduled", event_id=None, motion_score=None, daily_date=None):
+    def add(self, data, captured_at, mock=False, trigger="scheduled", event_id=None, motion_score=None, daily_date=None, colors=None, sky_color=None):
         if not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9") or len(data) > MAX_IMAGE:
             raise ValueError("Capture must be a JPEG no larger than 8 MiB")
         identifier = str(uuid.uuid4())
         with self.db:
-            self.db.execute("insert into captures values (?,?,?,?,?,?,?,?,?)", (identifier, captured_at, hashlib.sha256(data).hexdigest(), len(data), int(mock), data, trigger, event_id, motion_score))
+            self.db.execute("insert into captures values (?,?,?,?,?,?,?,?,?,?,?)", (
+                identifier, captured_at, hashlib.sha256(data).hexdigest(), len(data), int(mock), data, trigger, event_id, motion_score,
+                json.dumps(colors) if colors is not None else None, json.dumps(sky_color) if sky_color is not None else None))
             self._health("last_capture_at", captured_at)
             if daily_date:
                 self._health("daily_photo_date", daily_date)
@@ -85,7 +88,12 @@ class Queue:
 
     def first(self):
         row = self.db.execute("select * from captures where id not in (select id from quarantine) order by captured_at,id limit 1").fetchone()
-        return dict(zip(("id", "captured_at", "sha256", "bytes", "mock", "jpeg", "trigger", "event_id", "motion_score"), row)) if row else None
+        if not row:
+            return None
+        item = dict(zip(("id", "captured_at", "sha256", "bytes", "mock", "jpeg", "trigger", "event_id", "motion_score", "colors", "sky_color"), row))
+        for key in ("colors", "sky_color"):
+            item[key] = json.loads(item[key]) if item[key] else None
+        return item
 
     def size(self):
         return self.db.execute("select coalesce(sum(bytes),0) from captures").fetchone()[0]
@@ -141,6 +149,9 @@ class Cloud:
         self.url = config["supabase_url"].rstrip("/")
         if urllib.parse.urlparse(self.url).scheme != "https":
             raise ValueError("Supabase URL must use HTTPS")
+        self.tag_url = config.get("tag_url")
+        if self.tag_url and urllib.parse.urlparse(self.tag_url).scheme != "https":
+            raise ValueError("tag_url must use HTTPS")
         self.token = None
         self.user_id = None
         self.expires = 0
@@ -197,6 +208,8 @@ class Cloud:
         metadata = {k: item[k] for k in ("id", "captured_at", "sha256", "bytes")}
         metadata.update(device_id=self.user_id, object_path=path, is_mock=bool(item["mock"]))
         metadata.update(trigger=item.get("trigger", "scheduled"), event_id=item.get("event_id"), motion_score=item.get("motion_score"))
+        # Sent only when measured, so captures without tags still upload to an older schema.
+        metadata.update({k: item[k] for k in ("colors", "sky_color") if item.get(k) is not None})
         # Ignore a duplicate row only after checking it exactly matches this capture.
         try:
             self.request("/rest/v1/captures", metadata, "POST", headers={"Prefer": "return=minimal"})
@@ -209,7 +222,8 @@ class Cloud:
                 if (payload.get("code") == "23514" and isinstance(message, str) and
                         any(f'"{constraint}"' in message for constraint in (
                             "capture_event_shape", "captures_trigger_check", "captures_motion_score_check",
-                            "captures_sha256_check", "captures_bytes_check"))):
+                            "captures_sha256_check", "captures_bytes_check",
+                            "captures_colors_check", "captures_sky_color_check"))):
                     raise PermanentUploadError("invalid_capture_metadata") from error
             if error.code != 409:
                 raise
@@ -220,6 +234,20 @@ class Cloud:
                 raise PermanentUploadError("metadata_conflict") from error
             if dt.datetime.fromisoformat(rows[0]["captured_at"].replace("Z", "+00:00")) != captured_at:
                 raise PermanentUploadError("metadata_conflict") from error
+
+
+def request_tags(cloud, item):
+    """Ask the website to label an uploaded motion capture. Best effort: the site backfills what is missed."""
+    url = getattr(cloud, "tag_url", None)
+    if not url or item.get("trigger") != "motion" or item.get("mock"):
+        return
+    try:
+        req = urllib.request.Request(url, data=json.dumps({"id": item["id"]}).encode(), method="POST",
+                                     headers={"Content-Type": "application/json", "Authorization": "Bearer " + cloud.token})
+        with urllib.request.urlopen(req, timeout=60) as response:
+            response.read(4096)
+    except Exception as error:
+        LOG.warning("Subject tagging deferred (%s)", error_code(error))
 
 
 def drain(queue, cloud, limit=100):
@@ -245,6 +273,7 @@ def drain(queue, cloud, limit=100):
             raise
         queue.uploaded(item["id"])
         LOG.info("Uploaded %s; pending=%s", item["id"], queue.count())
+        request_tags(cloud, item)
     return quarantined
 
 
