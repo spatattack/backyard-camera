@@ -47,7 +47,7 @@ Set these for Production and Preview in Vercel:
 | `SUPABASE_URL` | Dedicated project's HTTPS URL | No |
 | `SUPABASE_PUBLISHABLE_KEY` | `sb_publishable_...` | Public API credential, protected by RLS |
 
-Do not add a service-role key or device password. Deploy and open the resulting URL. Confirm the mock JPEG loads and is labelled MOCK · FIVE-MINUTE STUDY. Filter by its UTC date. Return to the latest unfiltered archive, leave the tab visible, and upload another mock: it should appear within about a minute without a manual reload or redeploy. GitHub pushes will trigger Vercel deployments once the Git integration is connected; GitHub Actions runs build/tests independently.
+Do not add a service-role key or device password. Deploy and open the resulting URL. Confirm the mock JPEG loads and is labelled MOCK · STUDY. Filter by its UTC date. Return to the latest unfiltered archive, leave the tab visible, and upload another mock: it should appear within about a minute without a manual reload or redeploy. GitHub pushes will trigger Vercel deployments once the Git integration is connected; GitHub Actions runs build/tests independently.
 
 ## 4. Revocation and recovery
 
