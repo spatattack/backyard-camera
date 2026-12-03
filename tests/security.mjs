@@ -13,6 +13,7 @@ grant usage on schema auth,storage,public to anon,authenticated;
 grant select,insert,update,delete on storage.objects to authenticated;`);
 await db.exec(readFileSync(new URL('../supabase/migrations/20261008152618_backyard_camera.sql',import.meta.url),'utf8'));
 await db.exec(readFileSync(new URL('../supabase/migrations/20261008155414_motion_events.sql',import.meta.url),'utf8'));
+await db.exec(readFileSync(new URL('../supabase/migrations/20261203140000_capture_tags.sql',import.meta.url),'utf8'));
 const a='11111111-1111-4111-8111-111111111111', b='22222222-2222-4222-8222-222222222222', id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 await db.exec(`insert into auth.users values ('${a}'),('${b}'); insert into camera_devices values ('${a}','test',true);`);
 const asRole = async(role,uid,sql) => {
@@ -31,7 +32,16 @@ await assert.rejects(asRole('authenticated',a,`update captures set bytes=20`), /
 await assert.rejects(asRole('authenticated',a,`delete from captures`), /permission denied/);
 assert.equal((await asRole('authenticated',a,`delete from storage.objects returning *`)).rows.length,0);
 assert.equal((await asRole('authenticated',a,`update storage.objects set name='changed' returning *`)).rows.length,0);
+const tagged='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+await asRole('authenticated',a,`insert into storage.objects(bucket_id,name) values ('backyard-images','${a}/${tagged}.jpg')`);
+const withTags = (columns,values) => `insert into captures(id,device_id,captured_at,object_path,sha256,bytes,${columns}) values ('${tagged}','${a}',now(),'${a}/${tagged}.jpg','${'a'.repeat(64)}',10,${values})`;
+await assert.rejects(asRole('authenticated',a,withTags('subjects',`'{fox}'`)), /permission denied/);
+await assert.rejects(asRole('authenticated',a,withTags('colors',`'{"name":"grey"}'`)), /captures_colors_check/);
+await asRole('authenticated',a,withTags('colors,sky_color',`'[{"name":"grey","hex":"#808080","share":1}]','{"name":"blue","hex":"#5a96e6"}'`));
+await assert.rejects(asRole('authenticated',a,`update captures set subjects='{fox}'`), /permission denied/);
+await db.exec(`update captures set subjects='{fox}', subjects_at=now() where id='${tagged}'`);
+assert.deepEqual((await asRole('anon','',`select subjects, sky_color->>'name' as sky from captures where id='${tagged}'`)).rows,[{subjects:['fox'],sky:'blue'}]);
 await db.exec(`update camera_devices set enabled=false where id='${a}'`);
 await assert.rejects(asRole('authenticated',a,`insert into storage.objects(bucket_id,name) values ('backyard-images','${a}/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.jpg')`), /row-level security/);
-console.log('PASS: SQL schema + 11 privilege/RLS checks (local Postgres engine; Storage HTTP not simulated)');
+console.log('PASS: SQL schema + 16 privilege/RLS checks (local Postgres engine; Storage HTTP not simulated)');
 await db.close();

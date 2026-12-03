@@ -39,7 +39,7 @@ If no camera: power off, reseat ribbon at both ends, ensure the current OS has `
 From this repository on your Mac:
 
 ```sh
-scp device/camera.py device/daylight.py device/motion.py device/watch.py device/backyard-camera.service YOUR_USER@backyard-camera.local:/tmp/
+scp device/camera.py device/colour.py device/daylight.py device/motion.py device/watch.py device/backyard-camera.service YOUR_USER@backyard-camera.local:/tmp/
 scp device/config.json YOUR_USER@backyard-camera.local:/tmp/backyard-camera.json
 ```
 
@@ -51,6 +51,7 @@ sudo usermod -aG video,render backyard
 sudo install -d -o root -g root -m 755 /opt/backyard-camera/device
 sudo install -d -o backyard -g backyard -m 700 /var/lib/backyard-camera
 sudo install -o root -g root -m 644 /tmp/camera.py /opt/backyard-camera/device/camera.py
+sudo install -o root -g root -m 644 /tmp/colour.py /opt/backyard-camera/device/colour.py
 sudo install -o root -g root -m 644 /tmp/daylight.py /opt/backyard-camera/device/daylight.py
 sudo install -o root -g root -m 644 /tmp/motion.py /opt/backyard-camera/device/motion.py
 sudo install -o root -g root -m 644 /tmp/watch.py /opt/backyard-camera/device/watch.py

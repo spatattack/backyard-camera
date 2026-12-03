@@ -69,6 +69,28 @@ class DeviceTests(unittest.TestCase):
             drain(self.q, cloud)
         self.assertEqual(self.q.count(), 0)
         self.assertTrue(any('/rest/v1/captures' in p for p, _ in calls))
+    def test_upload_sends_colour_tags_and_asks_for_subject_tags(self):
+        colors = [{'name': 'green', 'hex': '#286e28', 'share': 0.61}]
+        self.q.add(JPEG, NOW)
+        self.q.add(JPEG, NOW, trigger='motion', event_id='11111111-1111-4111-8111-111111111111', motion_score=0.1,
+                   colors=colors, sky_color={'name': 'blue', 'hex': '#5a96e6'})
+        with self.assertRaises(ValueError): Cloud({'supabase_url': 'https://example.supabase.co', 'tag_url': 'http://example.com/api/tag'})
+        cloud = Cloud({'supabase_url': 'https://example.supabase.co', 'publishable_key': 'test', 'tag_url': 'https://example.com/api/tag'})
+        cloud.user_id, cloud.token = 'device', 'jwt'
+        rows = []
+        def request(path, data=None, method='GET', content_type='application/json', headers=None):
+            if path == '/rest/v1/captures': rows.append(data)
+        with patch.object(cloud, 'login'), patch.object(cloud, 'request', side_effect=request), \
+                patch('camera.urllib.request.urlopen', side_effect=TimeoutError()) as opened:
+            drain(self.q, cloud)
+        self.assertEqual(self.q.count(), 0)
+        plain, tagged = sorted(rows, key=lambda row: row['trigger'] == 'motion')
+        self.assertNotIn('colors', plain)
+        self.assertEqual((tagged['colors'], tagged['sky_color']['name']), (colors, 'blue'))
+        self.assertEqual(opened.call_count, 1)
+        sent = opened.call_args.args[0]
+        self.assertEqual((sent.full_url, sent.get_header('Authorization')), ('https://example.com/api/tag', 'Bearer jwt'))
+        self.assertEqual(json.loads(sent.data)['id'], tagged['id'])
     def test_conflicting_bytes_never_discard_local(self):
         first = self.q.add(JPEG, NOW)
         later = (dt.datetime.fromisoformat(NOW) + dt.timedelta(minutes=5)).isoformat()

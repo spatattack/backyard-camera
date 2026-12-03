@@ -11,6 +11,7 @@ import signal
 import threading
 import time
 
+import colour
 from camera import Queue, capture_failed, has_capacity, upload_pending, utc_now, worker
 from daylight import DailyPhoto, Daylight
 from motion import Detector, Planner
@@ -42,6 +43,9 @@ class PiSource:
             self.release(request)
             raise
         return time.monotonic()-self.started, gray, request
+
+    def rgb(self, frame):
+        return colour.yuv420_to_rgb(frame.make_array('lores'), self.width, self.height)
 
     def jpeg(self, frame):
         result = io.BytesIO()
@@ -78,6 +82,9 @@ class VideoSource:
                 gray = self.cv.cvtColor(self.cv.resize(frame, (320,180)), self.cv.COLOR_BGR2GRAY)
                 return now, gray, frame
 
+    def rgb(self, frame):
+        return self.cv.cvtColor(self.cv.resize(frame, (320,180)), self.cv.COLOR_BGR2RGB)
+
     def jpeg(self, frame):
         ok, encoded = self.cv.imencode('.jpg', frame, [self.cv.IMWRITE_JPEG_QUALITY, 85])
         if not ok:
@@ -95,6 +102,7 @@ def run(source, config, stop, mock=False, daylight=None, daily=None):
     queue = Queue(config['queue_dir'])
     detector = Detector(config.get('motion', {}))
     planner = Planner(config.get('motion', {}))
+    sky = colour.region(config)
     new_session = True
     count = 0
     try:
@@ -133,7 +141,14 @@ def run(source, config, stop, mock=False, daylight=None, daily=None):
                         continue
                     # The daily photo and its date commit together, so a restart cannot repeat it.
                     done = daily.day_of(captured_at) if scheduled else None
-                    identifier = queue.add(source.jpeg(frame), captured_at.isoformat(), mock, daily_date=done, **metadata)
+                    data = source.jpeg(frame)
+                    try:
+                        colors, sky_color = colour.tags(source.rgb(frame), sky)
+                    except Exception as error:
+                        # Tags are optional; never lose a photo over them.
+                        LOG.warning('Colour tagging failed (%s)', type(error).__name__)
+                        colors = sky_color = None
+                    identifier = queue.add(data, captured_at.isoformat(), mock, daily_date=done, colors=colors, sky_color=sky_color, **metadata)
                     if scheduled:
                         daily.taken(captured_at)
                 except Exception as error:
