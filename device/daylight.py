@@ -69,8 +69,11 @@ class DailyPhoto:
             self.target = earliest + dt.timedelta(seconds=self.rng.uniform(0, seconds)) if seconds > 0 else None
         return self.done != day and self.target is not None and local >= self.target
 
+    def day_of(self, now):
+        return now.astimezone(LONDON).date().isoformat()
+
     def taken(self, now):
-        self.done = now.astimezone(LONDON).date().isoformat()
+        self.done = self.day_of(now)
         return self.done
 
     def retry(self, now, seconds=60):

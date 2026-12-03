@@ -131,9 +131,11 @@ def run(source, config, stop, mock=False, daylight=None, daily=None):
                     captured_at = utc_now()
                     if daylight is not None and not daylight.allows(captured_at):
                         continue
-                    identifier = queue.add(source.jpeg(frame), captured_at.isoformat(), mock, **metadata)
+                    # The daily photo and its date commit together, so a restart cannot repeat it.
+                    done = daily.day_of(captured_at) if scheduled else None
+                    identifier = queue.add(source.jpeg(frame), captured_at.isoformat(), mock, daily_date=done, **metadata)
                     if scheduled:
-                        queue.set_health('daily_photo_date', daily.taken(captured_at))
+                        daily.taken(captured_at)
                 except Exception as error:
                     if scheduled:
                         daily.retry(wall)

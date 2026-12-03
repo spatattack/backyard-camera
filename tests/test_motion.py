@@ -81,7 +81,7 @@ class MotionTests(unittest.TestCase):
             config = {'queue_dir': root, 'motion': {'warmup_seconds': 0}}
             daily = Mock()
             daily.due.return_value = True
-            daily.taken.return_value = '2026-12-03'
+            daily.day_of.return_value = '2026-12-03'
             self.assertEqual(run(source, config, stop, daylight=daylight, daily=daily), 1)
             daily.retry.assert_called_once()
             self.assertEqual([call.args for call in stop.wait.call_args_list], [(30,), (1,)])

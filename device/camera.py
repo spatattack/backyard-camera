@@ -72,17 +72,15 @@ class Queue:
         row = self.db.execute("select value from health where key=?", (key,)).fetchone()
         return row[0] if row else None
 
-    def set_health(self, key, value):
-        with self.db:
-            self._health(key, value)
-
-    def add(self, data, captured_at, mock=False, trigger="scheduled", event_id=None, motion_score=None):
+    def add(self, data, captured_at, mock=False, trigger="scheduled", event_id=None, motion_score=None, daily_date=None):
         if not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9") or len(data) > MAX_IMAGE:
             raise ValueError("Capture must be a JPEG no larger than 8 MiB")
         identifier = str(uuid.uuid4())
         with self.db:
             self.db.execute("insert into captures values (?,?,?,?,?,?,?,?,?)", (identifier, captured_at, hashlib.sha256(data).hexdigest(), len(data), int(mock), data, trigger, event_id, motion_score))
             self._health("last_capture_at", captured_at)
+            if daily_date:
+                self._health("daily_photo_date", daily_date)
         return identifier
 
     def first(self):
