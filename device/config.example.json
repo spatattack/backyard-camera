@@ -4,7 +4,7 @@
   "email": "camera@example.invalid",
   "password": "REPLACE_WITH_DEVICE_ONLY_PASSWORD",
   "queue_dir": "./queue",
-  "interval_seconds": 300,
+  "daily_photo": {"start": "08:00", "end": "15:00"},
   "daylight_margin_minutes": 0,
   "max_queue_bytes": 2147483648,
   "min_free_bytes": 268435456,

@@ -9,8 +9,8 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'device'))
-from camera import Queue, Cloud, PermanentUploadError, capture, drain, main, run_scheduled
-from daylight import Daylight, london_daylight
+from camera import Queue, Cloud, PermanentUploadError, capture, drain, main
+from daylight import DailyPhoto, Daylight, london_daylight
 
 JPEG = b'\xff\xd8test-jpeg\xff\xd9'
 NOW = dt.datetime.now(dt.timezone.utc).isoformat()
@@ -47,29 +47,6 @@ class DeviceTests(unittest.TestCase):
         self.q.add(JPEG, NOW)
         capture(self.q, {'max_queue_bytes':1}, '/does/not/exist.jpg')
         self.assertEqual(self.q.count(), 1)
-    def test_full_disk_cannot_stop_the_capture_loop_when_health_writes_fail(self):
-        stop = Mock()
-        stop.is_set.side_effect = [False, False, True]
-        full = sqlite3.OperationalError('database or disk is full')
-        path = Path(self.temp.name) / 'mock.jpg'
-        path.write_bytes(JPEG)
-        with patch('camera.shutil.disk_usage', side_effect=[Mock(free=0), Mock(free=2 ** 30)]), \
-             patch.object(self.q, 'error', side_effect=full) as write_error, \
-             self.assertLogs('backyard', level='WARNING') as logs:
-            run_scheduled(self.q, {}, str(path), stop, 300, None)
-        write_error.assert_called_once_with('capture', 'queue_limit')
-        self.assertIn('skipping new capture', '\n'.join(logs.output))
-        self.assertEqual(self.q.count(), 1)
-    def test_capture_loop_recovers_when_capture_and_health_write_hit_full_disk(self):
-        stop = Mock()
-        stop.is_set.side_effect = [False, False, True]
-        full = sqlite3.OperationalError('database or disk is full')
-        with patch('camera.capture', side_effect=[full, None]) as take, \
-             patch.object(self.q, 'error', side_effect=full), \
-             self.assertLogs('backyard', level='WARNING') as logs:
-            run_scheduled(self.q, {}, 'mock.jpg', stop, 300, None)
-        self.assertEqual(take.call_count, 2)
-        self.assertIn('Capture failed (OperationalError)', '\n'.join(logs.output))
     def test_invalid_jpeg_not_queued(self):
         with self.assertRaises(ValueError): self.q.add(b'not a jpeg', NOW)
         self.assertEqual(self.q.count(), 0)
@@ -205,39 +182,74 @@ class DeviceTests(unittest.TestCase):
         self.assertEqual(self.q.status()['quarantined'], 1)
         self.assertEqual(self.q.status()['last_error']['code'], 'invalid_capture_timestamp')
 
-    def test_scheduled_gate_and_capture_failure(self):
-        dark = dt.datetime(2026, 6, 21, 2, tzinfo=dt.timezone.utc)
-        light = dark.replace(hour=12)
-        class StopAfterTwo:
-            ticks = 0
-            def is_set(self): return self.ticks == 2
-            def wait(self, delay): self.ticks += 1
-        with patch('camera.utc_now', side_effect=[dark, light, light]), \
-             patch('camera.capture', side_effect=OSError('private camera path')) as take:
-            run_scheduled(self.q, {}, None, StopAfterTwo(), 300, Daylight({}))
-        take.assert_called_once_with(self.q, {}, None)
-        self.assertEqual(self.q.status()['last_error']['code'], 'OSError')
-        with patch('camera.capture') as take:
-            run_scheduled(self.q, {}, 'test.jpg', StopAfterTwo(), 300, None)
-        self.assertEqual(take.call_count, 2)
+    def test_daily_photo_once_per_london_day_inside_window(self):
+        utc = dt.timezone.utc
+        rng = Mock()
+        rng.uniform.side_effect = lambda low, high: high / 2
+        daily = DailyPhoto({}, rng=rng)
+        day = dt.datetime(2026, 12, 3, tzinfo=utc)
+        self.assertFalse(daily.due(day.replace(hour=7)))
+        self.assertFalse(daily.due(day.replace(hour=11, minute=29)))
+        self.assertTrue(daily.due(day.replace(hour=11, minute=30)))
+        self.assertEqual(daily.taken(day.replace(hour=11, minute=30)), '2026-12-03')
+        self.assertFalse(daily.due(day.replace(hour=12)))
+        self.assertFalse(daily.due(day.replace(day=4, hour=7)))
+        self.assertTrue(daily.due(day.replace(day=4, hour=11, minute=30)))
+        # British Summer Time: the window is 07:00-14:00 UTC.
+        summer = DailyPhoto({}, rng=rng)
+        self.assertFalse(summer.due(dt.datetime(2026, 7, 1, 5, tzinfo=utc)))
+        self.assertFalse(summer.due(dt.datetime(2026, 7, 1, 10, 29, tzinfo=utc)))
+        self.assertTrue(summer.due(dt.datetime(2026, 7, 1, 10, 30, tzinfo=utc)))
+        # A restart inside the window picks from the time left; after it, or once taken, nothing is due.
+        self.assertFalse(DailyPhoto({}, rng=rng).due(day.replace(hour=14)))
+        self.assertFalse(DailyPhoto({}, rng=rng).due(day.replace(hour=15, minute=1)))
+        done = DailyPhoto({}, '2026-12-03', rng=rng)
+        self.assertFalse(done.due(day.replace(hour=14, minute=59)))
+        retry = DailyPhoto({}, rng=rng)
+        retry.due(day.replace(hour=12)); retry.retry(day.replace(hour=12))
+        self.assertFalse(retry.due(day.replace(hour=12, second=59)))
+        self.assertTrue(retry.due(day.replace(hour=12, minute=1)))
+        with self.assertRaises(ValueError): DailyPhoto({'daily_photo': {'start': '15:00', 'end': '08:00'}})
 
-    def test_once_does_not_construct_daylight_gate(self):
+    def test_daily_photo_time_stays_inside_daylight(self):
+        utc = dt.timezone.utc
+        rng = Mock()
+        rng.uniform.side_effect = lambda low, high: high
+        late = {'daily_photo': {'start': '08:00', 'end': '20:00'}}
+        day = dt.datetime(2026, 12, 3, 12, tzinfo=utc)
+        gate = Daylight({})
+        sunset = gate.bounds(day.date())[1]
+        daily = DailyPhoto(late, rng=rng, daylight=gate)
+        self.assertFalse(daily.due(day))
+        self.assertLessEqual(daily.target, sunset)
+        self.assertTrue(daily.due(sunset - dt.timedelta(seconds=1)) or daily.due(sunset))
+        ungated = DailyPhoto(late, rng=rng)
+        ungated.due(day)
+        self.assertGreater(ungated.target, sunset)
+        rng.uniform.side_effect = lambda low, high: 0
+        early = DailyPhoto({'daily_photo': {'start': '05:00', 'end': '15:00'}}, rng=rng, daylight=gate)
+        early.due(day.replace(hour=4))
+        self.assertEqual(early.target, gate.bounds(day.date())[0])
+        self.assertFalse(DailyPhoto(late, rng=rng, daylight=gate).due(day.replace(hour=17)))
+
+    def test_continuous_capture_is_not_a_camera_py_mode(self):
+        with patch.object(sys, 'argv', ['camera.py', '--config', '/dev/stdin']), \
+             patch('sys.stderr', new_callable=io.StringIO), self.assertRaises(SystemExit):
+            main()
+
+    def test_once_captures_regardless_of_daylight(self):
         config = json.dumps({'queue_dir': self.temp.name})
         with patch.object(sys, 'argv', ['camera.py', '--config', '/dev/stdin', '--once', '--offline']), \
-             patch('camera.Path.read_text', return_value=config), patch('camera.Daylight') as daylight, \
-             patch('camera.capture') as take:
+             patch('camera.Path.read_text', return_value=config), patch('camera.capture') as take:
             main()
-        daylight.assert_not_called()
         take.assert_called_once()
 
-    def test_upload_only_does_not_construct_daylight_gate(self):
+    def test_upload_only_drains_queue(self):
         self.q.add(JPEG, NOW)
         config = json.dumps({'queue_dir': self.temp.name})
         with patch.object(sys, 'argv', ['camera.py', '--config', '/dev/stdin', '--upload-only']), \
-             patch('camera.Path.read_text', return_value=config), patch('camera.Daylight') as daylight, \
-             patch('camera.Cloud') as cloud:
+             patch('camera.Path.read_text', return_value=config), patch('camera.Cloud') as cloud:
             main()
-        daylight.assert_not_called()
         self.assertEqual(cloud.return_value.upload.call_count, 1)
         self.assertEqual(self.q.status()['upload_status'], 'ok')
 
