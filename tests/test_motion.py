@@ -51,6 +51,8 @@ class MotionTests(unittest.TestCase):
         self.assertIsNone(colour.tags(frame,None)[1])
         grey=np.full((180,320,3),130,np.uint8)
         self.assertEqual(colour.tags(grey)[0],[{'name':'grey','hex':'#828282','share':1.0}])
+        shadow=np.full((4,4,3),(67,74,89),np.uint8)
+        self.assertEqual(colour.tags(shadow)[0][0]['name'],'grey')
         self.assertEqual(colour.tags(np.full((2,2,3),250,np.uint8))[1]['name'],'white')
         self.assertEqual(colour.tags(np.zeros((2,2,3),np.uint8))[1]['name'],'black')
         self.assertIsNone(colour.region({'sky_region':None}))

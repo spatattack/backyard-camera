@@ -35,8 +35,9 @@ def classify(rgb):
         result[(hue >= lower) & (hue < upper)] = NAMES.index(name)
         lower = upper
     result[(hue >= 10) & (hue < 45) & (high < 0.6)] = NAMES.index("brown")
-    result[saturation < 0.15] = NAMES.index("grey")
-    result[(saturation < 0.15) & (high > 0.85)] = NAMES.index("white")
+    achromatic = (saturation < 0.15) | (spread < 0.10)
+    result[achromatic] = NAMES.index("grey")
+    result[achromatic & (high > 0.85)] = NAMES.index("white")
     result[high < 0.15] = NAMES.index("black")
     return result
 
