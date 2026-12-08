@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Motion + scheduled capture. Recorded video is offline unless --upload is explicit."""
+"""Motion capture plus one random daily photo. Recorded video is offline unless --upload is explicit."""
 import argparse
 import fcntl
 import io
@@ -12,7 +12,7 @@ import threading
 import time
 
 from camera import Queue, capture_failed, has_capacity, upload_pending, utc_now, worker
-from daylight import Daylight
+from daylight import DailyPhoto, Daylight
 from motion import Detector, Planner
 
 LOG = logging.getLogger('backyard')
@@ -91,10 +91,10 @@ class VideoSource:
         self.video.release()
 
 
-def run(source, config, stop, mock=False, daylight=None):
+def run(source, config, stop, mock=False, daylight=None, daily=None):
     queue = Queue(config['queue_dir'])
     detector = Detector(config.get('motion', {}))
-    planner = Planner(config.get('motion', {}), config.get('interval_seconds',300))
+    planner = Planner(config.get('motion', {}))
     new_session = True
     count = 0
     try:
@@ -102,7 +102,7 @@ def run(source, config, stop, mock=False, daylight=None):
             if daylight is not None and not daylight.allows(utc_now()):
                 if not new_session:
                     detector = Detector(config.get('motion', {}))
-                    planner = Planner(config.get('motion', {}), config.get('interval_seconds',300))
+                    planner = Planner(config.get('motion', {}))
                     new_session = True
                 stop.wait(30)
                 continue
@@ -116,21 +116,29 @@ def run(source, config, stop, mock=False, daylight=None):
                 break
             now, gray, frame = sample
             try:
-                if new_session:
-                    planner.next_scheduled = now + detector.warmup
-                    new_session = False
+                new_session = False
                 moving, score = detector.update(gray, now)
-                metadata = planner.update(now, moving, score)
+                wall = utc_now()
+                metadata = planner.update(now, moving, score, daily is not None and daily.due(wall))
                 if not metadata:
                     continue
+                scheduled = metadata['trigger'] == 'scheduled'
                 try:
                     if not has_capacity(queue, config):
+                        if scheduled:
+                            daily.retry(wall)
                         continue
                     captured_at = utc_now()
                     if daylight is not None and not daylight.allows(captured_at):
                         continue
-                    identifier = queue.add(source.jpeg(frame), captured_at.isoformat(), mock, **metadata)
+                    # The daily photo and its date commit together, so a restart cannot repeat it.
+                    done = daily.day_of(captured_at) if scheduled else None
+                    identifier = queue.add(source.jpeg(frame), captured_at.isoformat(), mock, daily_date=done, **metadata)
+                    if scheduled:
+                        daily.taken(captured_at)
                 except Exception as error:
+                    if scheduled:
+                        daily.retry(wall)
                     capture_failed(queue, error)
                     continue
                 count += 1
@@ -168,17 +176,19 @@ def main():
     for sig in (signal.SIGTERM,signal.SIGINT):
         signal.signal(sig,lambda *_: stop.set())
     initial_queue = Queue(root)
+    last_daily = initial_queue.health('daily_photo_date')
     initial_queue.db.close()
     Detector(config.get("motion", {}))
-    Planner(config.get("motion", {}), config.get("interval_seconds", 300))
+    Planner(config.get("motion", {}))
     daylight = None if args.video else Daylight(config)
+    daily = None if args.video else DailyPhoto(config, last_daily, daylight=daylight)
     source = VideoSource(args.video,fps) if args.video else PiSource(fps)
     upload = not args.offline and (not args.video or args.upload)
     uploader = None
     if upload and not args.video:
         uploader = threading.Thread(target=worker,args=(config,stop),daemon=True);uploader.start()
     try:
-        count = run(source,config,stop,mock=bool(args.video),daylight=daylight)
+        count = run(source,config,stop,mock=bool(args.video),daylight=daylight,daily=daily)
         LOG.info('Capture session finished: %d images',count)
         if upload and args.video:
             queue = Queue(root)

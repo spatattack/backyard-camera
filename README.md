@@ -55,7 +55,7 @@ The device can insert into its own folder only if its database registration is e
 
 ## Limits and operations
 
-- Default interval 300 seconds during approximate London sunrise–sunset. Set `daylight_margin_minutes` to start later and finish earlier (positive) or extend the window (negative). Uploads run after dark too; explicit `--once` and mock captures ignore daylight. Missed captures are not fabricated after shutdown.
+- Capture is motion-triggered during approximate London sunrise–sunset, plus one non-motion photo a day at a random time between 08:00 and 15:00 London time (`daily_photo`). Set `daylight_margin_minutes` to start later and finish earlier (positive) or extend the window (negative). Uploads run after dark too; explicit `--once` and mock captures ignore daylight. Missed captures are not fabricated after shutdown.
 - Queue budget 2 GiB, free-space reserve 256 MiB. At capacity, skip new photos rather than deleting pending ones. SQLite reuses freed pages; the database file may remain at its high-water size.
 - A single process lock prevents two camera instances on one queue. Upload and capture use separate SQLite connections.
 - Maximum file size 8 MiB. No automatic cloud deletion or retention policy. At 500 KB per photo, 16 hours of daylight is about 96 MB/day before motion bursts; review the project's actual storage/egress quota before leaving it unattended for weeks.

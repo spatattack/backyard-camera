@@ -31,14 +31,14 @@ class MotionTests(unittest.TestCase):
         f[:,:50]=255;self.assertFalse(d.update(f,4)[0])
         d=Detector({'consecutive_frames':1,'warmup_seconds':3});d.update(np.zeros((100,100)),0)
         self.assertFalse(d.update(f,1)[0])
-    def test_burst_cooldown_and_baseline(self):
-        p=Planner({},interval=5)
-        self.assertEqual(p.update(0,False,0)['trigger'],'scheduled')
-        burst=[p.update(t,True,.1) for t in (1,2,3)]
+    def test_burst_cooldown_and_daily_photo(self):
+        p=Planner({})
+        self.assertIsNone(p.update(0,False,0))
+        burst=[p.update(t,True,.1,daily=True) for t in (1,2,3)]
         self.assertEqual(len({x['event_id'] for x in burst}),1)
         self.assertTrue(all(x['trigger']=='motion' for x in burst))
         self.assertIsNone(p.update(4,True,.1))
-        self.assertEqual(p.update(5,True,.1)['trigger'],'scheduled')
+        self.assertEqual(p.update(5,True,.1,daily=True),{'trigger':'scheduled','event_id':None,'motion_score':None})
         self.assertEqual(p.update(31,True,.1)['trigger'],'motion')
     def test_upgrade_preserves_old_queue(self):
         with tempfile.TemporaryDirectory() as root:
@@ -58,11 +58,11 @@ class MotionTests(unittest.TestCase):
                     x=20+(i-35)*4;frame[40:140,x:x+40]=255
                 writer.write(frame)
             writer.release()
-            config={'queue_dir':str(Path(root)/'queue'),'interval_seconds':300}
+            config={'queue_dir':str(Path(root)/'queue')}
             count=run(VideoSource(path,5),config,threading.Event(),True)
             q=Queue(config['queue_dir'])
             rows=q.db.execute('select trigger,event_id,mock from captures').fetchall();q.db.close()
-            self.assertEqual(count,4)
+            self.assertEqual(count,3)
             self.assertEqual(sum(r[0]=='motion' for r in rows),3)
             self.assertEqual(len({r[1] for r in rows if r[1]}),1)
             self.assertTrue(all(r[2] for r in rows))
@@ -78,8 +78,12 @@ class MotionTests(unittest.TestCase):
             source.read.side_effect = [OSError('camera temporarily unavailable'), (0, pixels, 0),
                                        (2, pixels, 1), None]
             source.jpeg.side_effect = [ValueError('private encoding detail'), b'\xff\xd8ok\xff\xd9']
-            config = {'queue_dir': root, 'motion': {'warmup_seconds': 0}, 'interval_seconds': 2}
-            self.assertEqual(run(source, config, stop, daylight=daylight), 1)
+            config = {'queue_dir': root, 'motion': {'warmup_seconds': 0}}
+            daily = Mock()
+            daily.due.return_value = True
+            daily.day_of.return_value = '2026-12-03'
+            self.assertEqual(run(source, config, stop, daylight=daylight, daily=daily), 1)
+            daily.retry.assert_called_once()
             self.assertEqual([call.args for call in stop.wait.call_args_list], [(30,), (1,)])
             self.assertEqual([call.args for call in source.release.call_args_list], [(0,), (1,)])
             source.close.assert_called_once()
@@ -87,6 +91,8 @@ class MotionTests(unittest.TestCase):
             try:
                 self.assertEqual(q.status()['last_error']['code'], 'ValueError')
                 self.assertEqual(q.count(), 1)
+                self.assertEqual(q.first()['trigger'], 'scheduled')
+                self.assertEqual(q.health('daily_photo_date'), '2026-12-03')
             finally:
                 q.db.close()
 
