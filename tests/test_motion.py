@@ -9,6 +9,7 @@ import unittest
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'device'))
 from motion import Detector, Planner
+import colour
 from camera import Queue
 from watch import VideoSource, run
 
@@ -40,6 +41,28 @@ class MotionTests(unittest.TestCase):
         self.assertIsNone(p.update(4,True,.1))
         self.assertEqual(p.update(5,True,.1,daily=True),{'trigger':'scheduled','event_id':None,'motion_score':None})
         self.assertEqual(p.update(31,True,.1)['trigger'],'motion')
+    def test_colour_tags_name_the_frame_and_the_sky(self):
+        frame=np.zeros((180,320,3),np.uint8);frame[:60]=(90,150,230);frame[60:]=(40,110,40);frame[150:,:100]=(120,80,40)
+        colors,sky=colour.tags(frame)
+        self.assertEqual([c['name'] for c in colors],['green','blue','brown'])
+        self.assertEqual(colors[0],{'name':'green','hex':'#286e28','share':0.61})
+        self.assertEqual(sky,{'name':'blue','hex':'#5a96e6'})
+        self.assertEqual(colour.tags(frame,(0,.5,1,1))[1]['name'],'green')
+        self.assertIsNone(colour.tags(frame,None)[1])
+        grey=np.full((180,320,3),130,np.uint8)
+        self.assertEqual(colour.tags(grey)[0],[{'name':'grey','hex':'#828282','share':1.0}])
+        shadow=np.full((4,4,3),(67,74,89),np.uint8)
+        self.assertEqual(colour.tags(shadow)[0][0]['name'],'grey')
+        self.assertEqual(colour.tags(np.full((2,2,3),250,np.uint8))[1]['name'],'white')
+        self.assertEqual(colour.tags(np.zeros((2,2,3),np.uint8))[1]['name'],'black')
+        self.assertIsNone(colour.region({'sky_region':None}))
+        with self.assertRaises(ValueError): colour.region({'sky_region':[0,.5,1,.2]})
+    def test_preview_yuv_converts_to_rgb(self):
+        # 4x4 Rec. 709 limited-range planes for pure blue, padded to a wider stride.
+        planes=np.zeros((6,8),np.uint8);planes[:4]=32;planes[4,:4]=240;planes[4,4:]=240;planes[5]=118
+        rgb=colour.yuv420_to_rgb(planes,4,4)
+        self.assertEqual(rgb.shape,(4,4,3))
+        self.assertTrue((np.abs(rgb.astype(int)-(0,0,255))<=3).all())
     def test_upgrade_preserves_old_queue(self):
         with tempfile.TemporaryDirectory() as root:
             db=sqlite3.connect(Path(root)/'queue.sqlite3')
@@ -61,7 +84,10 @@ class MotionTests(unittest.TestCase):
             config={'queue_dir':str(Path(root)/'queue')}
             count=run(VideoSource(path,5),config,threading.Event(),True)
             q=Queue(config['queue_dir'])
-            rows=q.db.execute('select trigger,event_id,mock from captures').fetchall();q.db.close()
+            rows=q.db.execute('select trigger,event_id,mock from captures').fetchall()
+            first=q.first();q.db.close()
+            self.assertEqual(first['sky_color']['name'],'black')
+            self.assertIn('white',[c['name'] for c in first['colors']])
             self.assertEqual(count,3)
             self.assertEqual(sum(r[0]=='motion' for r in rows),3)
             self.assertEqual(len({r[1] for r in rows if r[1]}),1)

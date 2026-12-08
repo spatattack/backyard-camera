@@ -5,9 +5,10 @@ Use a dedicated Backyard Camera project; do not apply this schema to London Drif
 ## 1. Supabase
 
 1. Create `Backyard Camera` in your chosen organization. Choose London (`eu-west-2`) if offered. Review the displayed plan/cost. Keep the standard Postgres engine and Data API enabled. Save the database password privately; the app and device do not need it.
-2. Apply both migrations in order, using the project's SQL Editor or Supabase CLI migration tooling, not both:
+2. Apply all three migrations in order, using the project's SQL Editor or Supabase CLI migration tooling, not both:
    1. `supabase/migrations/20261008152618_backyard_camera.sql` (tables, Storage bucket, and RLS)
    2. `supabase/migrations/20261008155414_motion_events.sql` (columns and grants required by both the uploader and archive, even for scheduled-only captures)
+   3. `supabase/migrations/20261203140000_capture_tags.sql` (colour tags, cloud OWLv2 label columns, and hidden-row RLS; apply before updating the device to send colour tags — the archive falls back to the earlier schema during rollout; see [Cloud capture labelling](LABELLING.md))
 
    For an existing project, verify which migrations were applied and run only the missing ones.
 3. Check `camera_devices`, `captures`, the `backyard-images` bucket and their RLS policies. The bucket is PUBLIC because this product is a public archive; only registered devices may write.
@@ -47,7 +48,7 @@ Set these for Production and Preview in Vercel:
 | `SUPABASE_URL` | Dedicated project's HTTPS URL | No |
 | `SUPABASE_PUBLISHABLE_KEY` | `sb_publishable_...` | Public API credential, protected by RLS |
 
-Do not add a service-role key or device password. Deploy and open the resulting URL. Confirm the mock JPEG loads and is labelled MOCK · FIVE-MINUTE STUDY. Filter by its UTC date. Return to the latest unfiltered archive, leave the tab visible, and upload another mock: it should appear within about a minute without a manual reload or redeploy. GitHub pushes will trigger Vercel deployments once the Git integration is connected; GitHub Actions runs build/tests independently.
+Do not add a service-role key or device password. Deploy and open the resulting URL. Confirm the mock JPEG loads and is labelled MOCK · STUDY. Filter by its UTC date. Return to the latest unfiltered archive, leave the tab visible, and upload another mock: it should appear within about a minute without a manual reload or redeploy. GitHub pushes will trigger Vercel deployments once the Git integration is connected; GitHub Actions runs build/tests independently.
 
 ## 4. Revocation and recovery
 
