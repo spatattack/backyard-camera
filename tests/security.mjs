@@ -2,7 +2,7 @@ import {PGlite} from '@electric-sql/pglite';
 import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 const db = new PGlite();
-await db.exec(`create role anon; create role authenticated; create schema auth; create schema storage;
+await db.exec(`create role anon; create role authenticated; create role service_role bypassrls; create schema auth; create schema storage;
 create table auth.users(id uuid primary key);
 create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
 create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);
@@ -35,13 +35,33 @@ assert.equal((await asRole('authenticated',a,`update storage.objects set name='c
 const tagged='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 await asRole('authenticated',a,`insert into storage.objects(bucket_id,name) values ('backyard-images','${a}/${tagged}.jpg')`);
 const withTags = (columns,values) => `insert into captures(id,device_id,captured_at,object_path,sha256,bytes,${columns}) values ('${tagged}','${a}',now(),'${a}/${tagged}.jpg','${'a'.repeat(64)}',10,${values})`;
-await assert.rejects(asRole('authenticated',a,withTags('subjects',`'{fox}'`)), /permission denied/);
 await assert.rejects(asRole('authenticated',a,withTags('colors',`'{"name":"grey"}'`)), /captures_colors_check/);
 await asRole('authenticated',a,withTags('colors,sky_color',`'[{"name":"grey","hex":"#808080","share":1}]','{"name":"blue","hex":"#5a96e6"}'`));
-await assert.rejects(asRole('authenticated',a,`update captures set subjects='{fox}'`), /permission denied/);
-await db.exec(`update captures set subjects='{fox}', subjects_at=now() where id='${tagged}'`);
-assert.deepEqual((await asRole('anon','',`select subjects, sky_color->>'name' as sky from captures where id='${tagged}'`)).rows,[{subjects:['fox'],sky:'blue'}]);
+assert.deepEqual((await asRole('anon','',`select sky_color->>'name' as sky from captures where id='${tagged}'`)).rows,[{sky:'blue'}]);
 await db.exec(`update camera_devices set enabled=false where id='${a}'`);
 await assert.rejects(asRole('authenticated',a,`insert into storage.objects(bucket_id,name) values ('backyard-images','${a}/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.jpg')`), /row-level security/);
-console.log('PASS: SQL schema + 16 privilege/RLS checks (local Postgres engine; Storage HTTP not simulated)');
+await db.exec(`update camera_devices set enabled=true where id='${a}'`);
+for (const [column,value] of [['label',"'person'"],['label_confidence','0.9'],['label_model',"'test'"],['label_attempts','1'],['label_visibility',"'needs_review'"]]) {
+  await assert.rejects(asRole('authenticated',a,`insert into captures(${column}) values (${value})`), /permission denied/);
+  await assert.rejects(asRole('authenticated',a,`update captures set ${column}=${value}`), /permission denied/);
+}
+const {rows:[{expected: plainExpected}]} = await db.query(`select to_jsonb(c) - array['received_at','colors','sky_color','label','label_confidence','label_model','label_attempts','label_visibility'] as expected from captures c where id='${id}'`);
+const {rows:[{expected: taggedExpected}]} = await db.query(`select to_jsonb(c) - array['received_at','label','label_confidence','label_model','label_attempts','label_visibility'] as expected from captures c where id='${tagged}'`);
+const verify = metadata => `select verify_hidden_capture('${JSON.stringify(metadata)}'::jsonb) as verified`;
+for (const visibility of ['needs_review','false_trigger']) {
+  await asRole('service_role','',`update captures set label='person',label_confidence=0.9,label_model='test',label_visibility='${visibility}'`);
+  for (const [role,uid] of [['anon',''],['authenticated',a],['authenticated',b]]) {
+    assert.equal((await asRole(role,uid,'select * from captures')).rows.length,0);
+  }
+  assert.equal((await asRole('service_role','','select * from captures')).rows.length,2);
+}
+await assert.rejects(asRole('anon','',verify(plainExpected)), /permission denied/);
+assert.equal((await asRole('authenticated',a,verify(plainExpected))).rows[0].verified,true);
+assert.equal((await asRole('authenticated',a,verify(taggedExpected))).rows[0].verified,true);
+assert.equal((await asRole('authenticated',a,verify({...taggedExpected,sky_color:{name:'red',hex:'#ff0000'}}))).rows[0].verified,false);
+assert.equal((await asRole('authenticated',a,verify({...plainExpected,bytes:11}))).rows[0].verified,false);
+assert.equal((await asRole('authenticated',b,verify(plainExpected))).rows[0].verified,false);
+await asRole('service_role','',`update captures set label_visibility='visible'`);
+assert.equal((await asRole('anon','',`select label from captures where id='${tagged}'`)).rows[0].label,'person');
+console.log('PASS: SQL schema + colour tags, label permissions, hidden rows, owner release, and device duplicate verification');
 await db.close();

@@ -149,9 +149,6 @@ class Cloud:
         self.url = config["supabase_url"].rstrip("/")
         if urllib.parse.urlparse(self.url).scheme != "https":
             raise ValueError("Supabase URL must use HTTPS")
-        self.tag_url = config.get("tag_url")
-        if self.tag_url and urllib.parse.urlparse(self.tag_url).scheme != "https":
-            raise ValueError("tag_url must use HTTPS")
         self.token = None
         self.user_id = None
         self.expires = 0
@@ -229,25 +226,19 @@ class Cloud:
                 raise
             rows = self.request("/rest/v1/captures?id=eq." + item["id"] + "&select=*")
             if not rows:
-                raise
+                try:
+                    verified = self.request("/rest/v1/rpc/verify_hidden_capture", {"expected": metadata}, "POST")
+                except urllib.error.HTTPError as verify_error:
+                    if verify_error.code == 404:
+                        raise error from None
+                    raise
+                if verified is True:
+                    return
+                raise PermanentUploadError("metadata_conflict") from error
             if any(rows[0].get(k) != v for k, v in metadata.items() if k != "captured_at"):
                 raise PermanentUploadError("metadata_conflict") from error
             if dt.datetime.fromisoformat(rows[0]["captured_at"].replace("Z", "+00:00")) != captured_at:
                 raise PermanentUploadError("metadata_conflict") from error
-
-
-def request_tags(cloud, item):
-    """Ask the website to label an uploaded motion capture. Best effort: the site backfills what is missed."""
-    url = getattr(cloud, "tag_url", None)
-    if not url or item.get("trigger") != "motion" or item.get("mock"):
-        return
-    try:
-        req = urllib.request.Request(url, data=json.dumps({"id": item["id"]}).encode(), method="POST",
-                                     headers={"Content-Type": "application/json", "Authorization": "Bearer " + cloud.token})
-        with urllib.request.urlopen(req, timeout=60) as response:
-            response.read(4096)
-    except Exception as error:
-        LOG.warning("Subject tagging deferred (%s)", error_code(error))
 
 
 def drain(queue, cloud, limit=100):
@@ -273,7 +264,6 @@ def drain(queue, cloud, limit=100):
             raise
         queue.uploaded(item["id"])
         LOG.info("Uploaded %s; pending=%s", item["id"], queue.count())
-        request_tags(cloud, item)
     return quarantined
 
 

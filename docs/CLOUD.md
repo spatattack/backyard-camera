@@ -8,7 +8,7 @@ Use a dedicated Backyard Camera project; do not apply this schema to London Drif
 2. Apply all three migrations in order, using the project's SQL Editor or Supabase CLI migration tooling, not both:
    1. `supabase/migrations/20261008152618_backyard_camera.sql` (tables, Storage bucket, and RLS)
    2. `supabase/migrations/20261008155414_motion_events.sql` (columns and grants required by both the uploader and archive, even for scheduled-only captures)
-   3. `supabase/migrations/20261203140000_capture_tags.sql` (colour and subject tag columns; the archive query and the uploader both fail without them, so apply it before deploying the site or updating the device)
+   3. `supabase/migrations/20261203140000_capture_tags.sql` (colour tags, cloud OWLv2 label columns, and hidden-row RLS; apply before updating the device to send colour tags — the archive falls back to the earlier schema during rollout; see [Cloud capture labelling](LABELLING.md))
 
    For an existing project, verify which migrations were applied and run only the missing ones.
 3. Check `camera_devices`, `captures`, the `backyard-images` bucket and their RLS policies. The bucket is PUBLIC because this product is a public archive; only registered devices may write.

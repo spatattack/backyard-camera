@@ -18,5 +18,4 @@ jobs:
       - run: npm test
       - run: npm run test:security
       - run: npm run test:archive
-      - run: npm run test:tagging
       - run: npm run build

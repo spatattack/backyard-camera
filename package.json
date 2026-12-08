@@ -8,8 +8,7 @@
     "start": "next start",
     "test": "python3 -m unittest discover -s tests -v",
     "test:security": "node tests/security.mjs",
-    "test:archive": "node tests/archive.mjs",
-    "test:tagging": "node tests/tagging.mjs"
+    "test:archive": "node tests/archive.mjs"
   },
   "dependencies": {
     "next": "16.4.0",
